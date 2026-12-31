@@ -1,0 +1,28 @@
+# Signing & secrets (NEVER commit)
+local.properties
+keystore.properties
+google-services.json
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# Build outputs & caches
+build/
+.gradle/
+.kotlin/
+captures/
+rust-core/target/
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/.kotlin/
+android-app/local.properties
+*.apk
+*.aab
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store

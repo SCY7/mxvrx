@@ -1,0 +1,2 @@
+-keep class com.mxvrx.player.core.MxvRxNative { *; }
+-keepclassmembers class com.mxvrx.player.core.MxvRxNative { *; }
