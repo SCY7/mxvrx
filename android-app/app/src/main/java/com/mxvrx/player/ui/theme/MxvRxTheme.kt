@@ -56,15 +56,35 @@ private fun paletteDark(
     )
 }
 
-private fun paletteLight(primary: Color, secondary: Color): ColorScheme = lightColorScheme(
+private fun paletteLight(
+    primary: Color,
+    secondary: Color,
+    tertiary: Color = Color(0xFF0284C7),
+    bg: Color = Color(0xFFF6F5FB),
+    surface: Color = Color(0xFFFFFFFF),
+    surfaceVariant: Color = Color(0xFFECEAF5),
+    onBg: Color = Color(0xFF171422)
+): ColorScheme = lightColorScheme(
     primary = primary,
+    onPrimary = Color.White,
+    primaryContainer = primary.copy(alpha = 0.14f),
+    onPrimaryContainer = primary,
     secondary = secondary,
-    background = Color(0xFFF8F6FC),
-    surface = Color.White,
-    surfaceVariant = Color(0xFFEEEAF7),
-    onBackground = Color(0xFF181420),
-    onSurface = Color(0xFF181420),
-    onSurfaceVariant = Color(0xFF474058)
+    onSecondary = Color.White,
+    secondaryContainer = secondary.copy(alpha = 0.14f),
+    onSecondaryContainer = secondary,
+    tertiary = tertiary,
+    background = bg,
+    onBackground = onBg,
+    surface = surface,
+    onSurface = onBg,
+    surfaceVariant = surfaceVariant,
+    onSurfaceVariant = onBg.copy(alpha = 0.72f),
+    surfaceContainerLowest = surface,
+    surfaceContainerLow = bg,
+    surfaceContainer = surfaceVariant,
+    surfaceContainerHigh = surfaceVariant.copy(alpha = 0.88f),
+    outline = onBg.copy(alpha = 0.14f)
 )
 
 private val MxvRxTypography = Typography(
@@ -91,10 +111,13 @@ fun MxvRxTheme(
         if (darkTheme && amoledDark) base.copy(background = Color.Black, surface = Color(0xFF0A0A0D)) else base
     } else if (!darkTheme) {
         when (themeId) {
-            AppThemeId.NORD -> paletteLight(Color(0xFF4C7EA8), Color(0xFF5E81AC))
-            AppThemeId.GRUVBOX -> paletteLight(Color(0xFFB57614), Color(0xFF98971A))
-            AppThemeId.ROSE_PINE -> paletteLight(Color(0xFFB4637A), Color(0xFF907AA9))
-            else -> paletteLight(Color(0xFF6D28D9), Color(0xFF8B5CF6))
+            AppThemeId.CATPPUCCIN -> paletteLight(Color(0xFF8839EF), Color(0xFF1E66F5), Color(0xFFD20F39), bg = Color(0xFFEFF1F5), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFE6E9EF), onBg = Color(0xFF4C4F69))
+            AppThemeId.NORD -> paletteLight(Color(0xFF3E6D96), Color(0xFF5E81AC), Color(0xFF5D8A66), bg = Color(0xFFECEFF4), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFE5E9F0), onBg = Color(0xFF2E3440))
+            AppThemeId.TOKYO_NIGHT -> paletteLight(Color(0xFF34548A), Color(0xFF5A4A78), Color(0xFF0F4B6E), bg = Color(0xFFD5D6DB), surface = Color(0xFFF3F4F8), surfaceVariant = Color(0xFFE1E2E7), onBg = Color(0xFF282B36))
+            AppThemeId.ROSE_PINE -> paletteLight(Color(0xFFB4637A), Color(0xFF907AA9), Color(0xFF286983), bg = Color(0xFFFAF4ED), surface = Color(0xFFFFFAF3), surfaceVariant = Color(0xFFF2E9E1), onBg = Color(0xFF575279))
+            AppThemeId.GRUVBOX -> paletteLight(Color(0xFFB57614), Color(0xFF79740E), Color(0xFFAF3A03), bg = Color(0xFFFBF1C7), surface = Color(0xFFFFFBE6), surfaceVariant = Color(0xFFEBDBB2), onBg = Color(0xFF3C3836))
+            AppThemeId.DRACULA -> paletteLight(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF0891B2), bg = Color(0xFFF8F7FC), surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFEEEBF7), onBg = Color(0xFF1F1D2E))
+            else -> paletteLight(Color(0xFF6D28D9), Color(0xFF7C3AED))
         }
     } else {
         when (themeId) {

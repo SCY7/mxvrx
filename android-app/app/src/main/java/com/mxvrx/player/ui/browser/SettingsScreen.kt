@@ -1,5 +1,7 @@
 package com.mxvrx.player.ui.browser
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -8,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,18 +25,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.SmartButton
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,12 +46,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,8 +62,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mxvrx.player.BuildConfig
 import com.mxvrx.player.core.AppThemeId
 import com.mxvrx.player.core.DecoderChoice
 import com.mxvrx.player.core.FabAction
@@ -67,6 +73,7 @@ import com.mxvrx.player.core.MxvRxNative
 import com.mxvrx.player.core.OrientationMode
 import com.mxvrx.player.core.PlayerLayoutPreset
 import com.mxvrx.player.core.SubtitleFontStyle
+import com.mxvrx.player.core.ThemeMode
 import com.mxvrx.player.core.UserSettings
 import com.mxvrx.player.ui.theme.liquidGlass
 import java.io.File
@@ -78,7 +85,8 @@ private enum class SettingsSection(val label: String, val icon: ImageVector) {
     LIBRARY("Files & Library", Icons.Rounded.Folder),
     PLAYBACK("Decoder, Subs & Audio", Icons.Rounded.ClosedCaption),
     SKIP("Skip Intro / Outro", Icons.Rounded.FastForward),
-    FAB("FAB & Backup", Icons.Rounded.Backup)
+    FAB("FAB & Backup", Icons.Rounded.Backup),
+    ABOUT("About MXG", Icons.Rounded.Info)
 }
 
 @Composable
@@ -177,7 +185,8 @@ fun SettingsScreen(
                     onUpdate = onUpdate,
                     onExport = { exportLauncher.launch("mxg-settings-backup.json") },
                     onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                    onReset = { onReplaceAll(UserSettings()); onMessage("Reset to defaults") }
+                    onReset = { onReplaceAll(UserSettings()); onMessage("Reset to defaults") },
+                    onMessage = onMessage
                 )
             }
         }
@@ -186,32 +195,70 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Polished mobile horizontal section switcher pill strip
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(RoundedCornerShape(18.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SettingsSection.entries.forEach { sec ->
-                    FilterChip(
-                        selected = sec == activeSection,
-                        onClick = { activeSection = sec },
-                        leadingIcon = { Icon(sec.icon, null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(sec.label) }
-                    )
+                    val selected = sec == activeSection
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else Color.Transparent)
+                            .clickable { activeSection = sec }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            sec.icon,
+                            null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            sec.label.substringBefore(" &").substringBefore(" /"),
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
-            RenderSection(
-                section = activeSection,
-                settings = settings,
-                onUpdate = onUpdate,
-                onExport = { exportLauncher.launch("mxg-settings-backup.json") },
-                onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                onReset = { onReplaceAll(UserSettings()); onMessage("Reset to defaults") }
-            )
+            SettingsGlassCard {
+                RenderSection(
+                    section = activeSection,
+                    settings = settings,
+                    onUpdate = onUpdate,
+                    onExport = { exportLauncher.launch("mxg-settings-backup.json") },
+                    onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onReset = { onReplaceAll(UserSettings()); onMessage("Reset to defaults") },
+                    onMessage = onMessage
+                )
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
+}
+
+@Composable
+private fun SettingsGlassCard(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        content = content
+    )
 }
 
 @Composable
@@ -221,7 +268,8 @@ private fun RenderSection(
     onUpdate: ((UserSettings) -> UserSettings) -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    onMessage: (String) -> Unit
 ) {
     when (section) {
         SettingsSection.UI -> AppearanceUiSection(settings, onUpdate)
@@ -230,6 +278,7 @@ private fun RenderSection(
         SettingsSection.PLAYBACK -> DecoderSubsAudioSection(settings, onUpdate)
         SettingsSection.SKIP -> SkipIntroSection(settings, onUpdate)
         SettingsSection.FAB -> FabAndBackupSection(settings, onUpdate, onExport, onImport, onReset)
+        SettingsSection.ABOUT -> AboutSection(onMessage)
     }
 }
 
@@ -238,7 +287,17 @@ private fun AppearanceUiSection(
     settings: UserSettings,
     onUpdate: ((UserSettings) -> UserSettings) -> Unit
 ) {
-    SectionHeader("Theme & Colors")
+    SectionHeader("Theme Mode")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ThemeMode.entries.forEach { mode ->
+            FilterChip(
+                selected = settings.themeMode == mode,
+                onClick = { onUpdate { it.copy(themeMode = mode, darkMode = mode != ThemeMode.LIGHT) } },
+                label = { Text(mode.label) }
+            )
+        }
+    }
+    SectionHeader("Color Palette")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AppThemeId.entries.forEach { t ->
             FilterChip(
@@ -715,9 +774,9 @@ private fun DecoderSubsAudioSection(
         ) { Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary) }
         Spacer(Modifier.width(12.dp))
         Column {
-            Text("MXG v0.4.0 • Rust Core v${info.version}", fontWeight = FontWeight.Bold)
+            Text("MXG v${BuildConfig.VERSION_NAME} • Rust Core v${info.version}", fontWeight = FontWeight.Bold)
             Text("Native loaded: ${info.nativeLoaded} • ABI: ${info.architecture}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Liquid Glass 2.0 • Online Subs • Hybrid Seek Cache • Ambient+", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text("Watch Party • Keyless Subs • Light/System Mode • Audio Delay", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
     }
     val thumbCtx = LocalContext.current
@@ -800,6 +859,141 @@ private fun FabAndBackupSection(
         OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Text("Import Backup") }
     }
     TextButton(onClick = onReset) { Text("Reset All Settings to Default", color = Color(0xFFFCA5A5)) }
+}
+
+@Composable
+private fun AboutSection(onMessage: (String) -> Unit) {
+    val context = LocalContext.current
+    val info = remember { MxvRxNative.getEngineInfo() }
+    var versionTaps by remember { mutableIntStateOf(0) }
+    var showEasterEgg by remember { mutableStateOf(false) }
+
+    SectionHeader("About")
+    // Clickable MXG app card -> opens GitHub repo
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(RoundedCornerShape(18.dp), emphasized = true)
+            .clickable {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/SCY7/mxvrx")))
+                }.onFailure {
+                    onMessage("Could not open browser")
+                }
+            }
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("MXG", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Icon(
+                    Icons.Rounded.OpenInNew,
+                    contentDescription = "Open GitHub repository",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                "Clean-room Rust + Liquid Glass video player",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "github.com/SCY7/mxvrx",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    // Version row with 7-tap hidden Easter egg
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(RoundedCornerShape(16.dp))
+            .clickable {
+                versionTaps++
+                val remaining = 7 - versionTaps
+                when {
+                    remaining <= 0 -> {
+                        versionTaps = 0
+                        showEasterEgg = true
+                    }
+                    remaining in 1..3 -> {
+                        onMessage("$remaining tap${if (remaining == 1) "" else "s"} away…")
+                    }
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text("Version", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Rust Core v${info.version} (${info.architecture})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            "v${BuildConfig.VERSION_NAME}",
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+
+    // Credits card
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text("Credits", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text("Made by: Antigravity, Nova (Gemini)", fontWeight = FontWeight.Medium)
+        Text(
+            "UI/UX inspired by Riteshp2001/mpvRx • Licensed under GNU AGPL-3.0",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    if (showEasterEgg) {
+        AlertDialog(
+            onDismissRequest = { showEasterEgg = false },
+            icon = {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+            },
+            title = { Text("MXG Secret", fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center) },
+            text = {
+                Text(
+                    "Modified by Ajeet and Deepak",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = { showEasterEgg = false }) {
+                    Text("Awesome")
+                }
+            }
+        )
+    }
 }
 
 @Composable

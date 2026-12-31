@@ -384,3 +384,275 @@ fun OnlineSubtitleSearchSheet(
         }
     }
 }
+
+/**
+ * MX-Player-style sync offset control:
+ * `-` step button | editable numeric seconds input box | `+` step button | quick Reset button.
+ */
+@Composable
+fun DelayAdjusterRow(
+    title: String,
+    offsetMs: Long,
+    stepMs: Long = 50L,
+    rangeMs: Long = 3_000L,
+    onOffsetChange: (Long) -> Unit
+) {
+    var textValue by remember(offsetMs) {
+        mutableStateOf(String.format(java.util.Locale.US, "%.2f", offsetMs / 1000.0))
+    }
+    val applyTyped: () -> Unit = {
+        val parsedSec = textValue.trim().replace(",", ".").toDoubleOrNull()
+        if (parsedSec != null && parsedSec.isFinite()) {
+            onOffsetChange((parsedSec * 1000.0).toLong().coerceIn(-rangeMs, rangeMs))
+        } else {
+            textValue = String.format(java.util.Locale.US, "%.2f", offsetMs / 1000.0)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 13.5.sp)
+            TextButton(onClick = { onOffsetChange(0L) }) {
+                Text("Reset (0.00s)", fontSize = 11.5.sp)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onOffsetChange((offsetMs - stepMs).coerceIn(-rangeMs, rangeMs)) },
+                modifier = Modifier.width(62.dp).height(46.dp)
+            ) {
+                Text("−", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            }
+            OutlinedTextField(
+                value = textValue,
+                onValueChange = { textValue = it },
+                singleLine = true,
+                suffix = { Text("s", color = Color.White.copy(0.65f)) },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyTyped() }),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { onOffsetChange((offsetMs + stepMs).coerceIn(-rangeMs, rangeMs)) },
+                modifier = Modifier.width(62.dp).height(46.dp)
+            ) {
+                Text("+", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Step: ±${stepMs}ms (${String.format(java.util.Locale.US, "%.2f", stepMs / 1000.0)}s)", fontSize = 10.5.sp, color = Color.White.copy(0.55f))
+            TextButton(onClick = applyTyped, modifier = Modifier.height(28.dp)) {
+                Text("Apply Typed Value", fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Compact unobtrusive Liquid Glass Watch Party status pill displayed during active rooms.
+ */
+@Composable
+fun WatchPartyStatusPill(
+    state: com.mxvrx.player.core.WatchPartyUiState,
+    overlayOpacity: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dotColor = when (state.connection) {
+        com.mxvrx.player.core.WatchPartyConnectionState.CONNECTED -> Color(0xFF34D399)
+        com.mxvrx.player.core.WatchPartyConnectionState.CONNECTING,
+        com.mxvrx.player.core.WatchPartyConnectionState.RECONNECTING -> Color(0xFFFBBF24)
+        com.mxvrx.player.core.WatchPartyConnectionState.ERROR -> Color(0xFFF87171)
+        else -> Color.White.copy(0.5f)
+    }
+    Row(
+        modifier = modifier
+            .liquidGlassCapsule(opacity = overlayOpacity.coerceIn(0.55f, 0.90f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            state.roomCode,
+            color = Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            "• ${state.memberCount}",
+            color = Color.White.copy(0.82f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+/**
+ * Liquid Glass Watch Party Phase 1 modal: Host a Room (generates 6-char code), Join a Room,
+ * Shared Control toggle, Copy/Share Code, Force Resync, and Leave Room.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WatchPartyModalSheet(
+    state: com.mxvrx.player.core.WatchPartyUiState,
+    onHostRoom: (nickname: String, sharedControl: Boolean) -> Unit,
+    onJoinRoom: (code: String, nickname: String) -> Unit,
+    onToggleSharedControl: (Boolean) -> Unit,
+    onForceResync: () -> Unit,
+    onLeaveRoom: () -> Unit,
+    onMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var nickname by remember { mutableStateOf(state.nickname) }
+    var joinCode by remember { mutableStateOf("") }
+    var allowShared by remember { mutableStateOf(state.sharedControl) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xEB151420),
+        contentColor = Color.White
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Watch Party (Beta Sync)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                "Real-time frame sync over encrypted MQTT TLS — no account or custom server needed. Both users open their own copy of the same video.",
+                color = Color.White.copy(0.68f),
+                fontSize = 12.5.sp
+            )
+
+            if (state.active) {
+                val statusLabel = when (state.connection) {
+                    com.mxvrx.player.core.WatchPartyConnectionState.CONNECTED -> "Connected"
+                    com.mxvrx.player.core.WatchPartyConnectionState.CONNECTING -> "Connecting…"
+                    com.mxvrx.player.core.WatchPartyConnectionState.RECONNECTING -> "Reconnecting…"
+                    com.mxvrx.player.core.WatchPartyConnectionState.ERROR -> state.errorMessage ?: "Connection error"
+                    else -> "Idle"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassCapsule(opacity = 0.78f, shape = RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("Room Code", fontSize = 11.sp, color = Color.White.copy(0.65f))
+                            Text(state.roomCode, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(statusLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text("${state.memberCount} online • ${if (state.isHost) "Host" else "Guest"}", fontSize = 11.sp, color = Color.White.copy(0.68f))
+                        }
+                    }
+                    if (state.isHost) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Allow guests to control playback", fontSize = 12.5.sp)
+                            androidx.compose.material3.Switch(checked = state.sharedControl, onCheckedChange = onToggleSharedControl)
+                        }
+                    }
+                    if (state.members.isNotEmpty()) {
+                        Text(
+                            "Members: " + state.members.joinToString(", ") { "${it.nickname}${if (it.isHost) " (Host)" else ""}" },
+                            fontSize = 11.5.sp,
+                            color = Color.White.copy(0.76f)
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.roomCode))
+                            onMessage("Room code ${state.roomCode} copied")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Copy Code") }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_TEXT, "Join my MXG Watch Party! Room Code: ${state.roomCode}")
+                                }
+                                context.startActivity(android.content.Intent.createChooser(intent, "Share Room Code"))
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Share") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onForceResync(); onMessage("Synced room playback") }, modifier = Modifier.weight(1f)) {
+                        Text("Force Resync")
+                    }
+                    OutlinedButton(
+                        onClick = { onLeaveRoom(); onDismiss() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Leave Room", color = Color(0xFFFCA5A5)) }
+                }
+            } else {
+                OutlinedTextField(
+                    value = nickname,
+                    onValueChange = { nickname = it.take(18) },
+                    label = { Text("Nickname (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Shared playback control (guests can play/seek)", fontSize = 12.5.sp)
+                    androidx.compose.material3.Switch(checked = allowShared, onCheckedChange = { allowShared = it })
+                }
+                Button(
+                    onClick = { onHostRoom(nickname, allowShared) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Host New Room (Generate 6-Char Code)")
+                }
+                androidx.compose.material3.HorizontalDivider(color = Color.White.copy(0.12f))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = joinCode,
+                        onValueChange = { joinCode = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(6) },
+                        label = { Text("Room Code") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onJoinRoom(joinCode, nickname) },
+                        enabled = joinCode.length >= 4
+                    ) { Text("Join") }
+                }
+                state.errorMessage?.let { err ->
+                    Text(err, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}

@@ -360,4 +360,156 @@ class PlaybackCoreTest {
         assertEquals(com.mxvrx.player.core.SubtitleFontStyle.ROUNDED, restored.subtitleFontStyle)
         assertEquals(20, restored.doubleTapSeekSeconds)
     }
+
+    @Test
+    fun trackLabelFormatterEliminatesDuplicateAudioTrackNames() {
+        val tracks = listOf(
+            com.mxvrx.player.core.TrackLabelFormatter.RawTrackMeta(label = "Audio", language = "eng", mimeType = "audio/mp4a-latm", channelCount = 6),
+            com.mxvrx.player.core.TrackLabelFormatter.RawTrackMeta(label = "Audio", language = "hin", mimeType = "audio/ac3", channelCount = 6),
+            com.mxvrx.player.core.TrackLabelFormatter.RawTrackMeta(label = null, language = "jpn", mimeType = "audio/opus", channelCount = 2),
+            com.mxvrx.player.core.TrackLabelFormatter.RawTrackMeta(label = null, language = "eng", mimeType = "audio/mp4a-latm", channelCount = 6)
+        )
+        val labels = com.mxvrx.player.core.TrackLabelFormatter.formatAudioLabels(tracks)
+        assertEquals(4, labels.size)
+        assertEquals(4, labels.toSet().size) // every track name strictly unique!
+        assertTrue(labels[0].startsWith("English — AAC 5.1"))
+        assertTrue(labels[1].startsWith("Hindi — AC3 5.1"))
+        assertTrue(labels[2].startsWith("Japanese — Opus 2.0"))
+        assertTrue(labels[3].startsWith("English — AAC 5.1"))
+    }
+
+    @Test
+    fun ambientStabilizerSmoothsLuminanceAndDebouncesCropBounds() {
+        val ema = com.mxvrx.player.core.SeekPhysics.AmbientLuminanceSmoother(alpha = 0.2f)
+        assertEquals(0.2f, ema.update(0.2f), 0.001f)
+        val afterSpike = ema.update(1.0f)
+        assertTrue("Expected smoothed luminance well below 1.0, got $afterSpike", afterSpike < 0.45f)
+
+        val hyst = com.mxvrx.player.core.SeekPhysics.CropHysteresis(deadband = 0.03f, confirmFrames = 4)
+        val bars = com.mxvrx.player.core.SeekPhysics.ActivePictureFractions(top = 0.14f, bottom = 0.86f)
+        // 3 consecutive frames should NOT flip crop yet
+        repeat(3) {
+            assertFalse(hyst.update(bars).hasTopOrBottomBars)
+        }
+        // 4th confirming frame commits the crop
+        assertTrue(hyst.update(bars).hasTopOrBottomBars)
+        // Single dark-scene bounce must NOT reset crop
+        assertTrue(hyst.update(com.mxvrx.player.core.SeekPhysics.ActivePictureFractions()).hasTopOrBottomBars)
+    }
+
+    @Test
+    fun seekPreviewProfilesDifferForPhoneAndTablet() {
+        val phone = com.mxvrx.player.core.SeekPreviewManager.previewProfile(isLargeScreen = false)
+        val tablet = com.mxvrx.player.core.SeekPreviewManager.previewProfile(isLargeScreen = true)
+        assertEquals(480, phone.width)
+        assertEquals(270, phone.height)
+        assertEquals(640, tablet.width)
+        assertEquals(360, tablet.height)
+        assertTrue(tablet.width > phone.width)
+    }
+
+    @UnstableApi
+    @Test
+    fun audioDelayProcessorHandlesPassThroughAndPositiveDelay() {
+        val proc = com.mxvrx.player.core.AudioDelayProcessor()
+        val fmt = AudioFormat(1000, 1, C.ENCODING_PCM_16BIT) // 1 sample/ms makes math exact
+        assertEquals(fmt, proc.configure(fmt))
+        proc.flush()
+
+        // 0ms pass-through preserves samples identically
+        val buf0 = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        buf0.putShort(123).putShort(-456).flip()
+        proc.queueInput(buf0)
+        val out0 = proc.output.order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(123.toShort(), out0.short)
+        assertEquals((-456).toShort(), out0.short)
+
+        // +2ms delay prepends 2 silent samples (4 bytes) before signal
+        proc.setDelayMs(2L)
+        val buf1 = ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN)
+        buf1.putShort(777).putShort(888).flip()
+        proc.queueInput(buf1)
+        val out1 = proc.output.order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0.toShort(), out1.short)
+        assertEquals(0.toShort(), out1.short)
+    }
+
+    @Test
+    fun watchPartySyncMathLatencyAndTieredDriftWork() {
+        val code = com.mxvrx.player.core.WatchPartySyncMath.generateRoomCode()
+        assertEquals(6, code.length)
+        assertEquals("AB12CD", com.mxvrx.player.core.WatchPartySyncMath.normalizeRoomCode(" ab-12 cd "))
+
+        val payload = com.mxvrx.player.core.WatchPartyPayload(
+            senderId = "host_1",
+            nickname = "Ajeet",
+            action = com.mxvrx.player.core.WatchPartyAction.HEARTBEAT,
+            positionMs = 10_000L,
+            isPlaying = true,
+            playbackSpeed = 1.5f,
+            sentAtEpochMs = 100_000L
+        )
+        val decoded = com.mxvrx.player.core.WatchPartySyncMath.decodePayload(
+            com.mxvrx.player.core.WatchPartySyncMath.encodePayload(payload)
+        )
+        assertEquals(payload, decoded)
+
+        // 400ms network transit at 1.5x -> +600ms
+        val target = com.mxvrx.player.core.WatchPartySyncMath.computeTargetPositionMs(10_000L, true, 1.5f, 100_000L, 100_400L)
+        assertEquals(10_600L, target)
+
+        // Tiered drift correction
+        assertEquals(com.mxvrx.player.core.DriftCorrection.None, com.mxvrx.player.core.WatchPartySyncMath.decideDriftCorrection(10_000L, 10_200L, 1.0f, false))
+        val nudgeFast = com.mxvrx.player.core.WatchPartySyncMath.decideDriftCorrection(10_000L, 10_800L, 1.0f, false)
+        assertTrue(nudgeFast is com.mxvrx.player.core.DriftCorrection.SpeedNudge && nudgeFast.temporarySpeed > 1.0f)
+        val nudgeSlow = com.mxvrx.player.core.WatchPartySyncMath.decideDriftCorrection(10_800L, 10_000L, 1.0f, false)
+        assertTrue(nudgeSlow is com.mxvrx.player.core.DriftCorrection.SpeedNudge && nudgeSlow.temporarySpeed < 1.0f)
+        assertTrue(com.mxvrx.player.core.WatchPartySyncMath.decideDriftCorrection(10_000L, 13_000L, 1.0f, false) is com.mxvrx.player.core.DriftCorrection.DirectSeek)
+        assertTrue(com.mxvrx.player.core.WatchPartySyncMath.decideDriftCorrection(10_000L, 10_100L, 1.0f, true) is com.mxvrx.player.core.DriftCorrection.DirectSeek)
+    }
+
+    @Test
+    fun keylessOnlineSubtitleParsersHandleSeriesImdbOsV3AndPodnapisiZip() {
+        val ep = com.mxvrx.player.core.OnlineSubtitleClient.parseMediaQuery("Breaking.Bad.S02E05.1080p.BluRay.x265-GRP.mkv")
+        assertEquals("Breaking Bad", ep.title)
+        assertEquals(2, ep.season)
+        assertEquals(5, ep.episode)
+        assertTrue(ep.isSeries)
+        assertEquals("Breaking Bad S02E05", ep.displayQuery)
+
+        val imdbJson = """{"d":[{"id":"tt0903747","qid":"tvSeries","l":"Breaking Bad"}]}"""
+        assertEquals("tt0903747", com.mxvrx.player.core.OnlineSubtitleClient.parseImdbSuggestionId(imdbJson, true))
+
+        val osv3 = """{"subtitles":[{"id":"42","lang":"eng","url":"https://subs-v3.example/42.srt"}]}"""
+        val v3List = com.mxvrx.player.core.OnlineSubtitleClient.parseOpenSubtitlesV3Json(osv3, "Breaking Bad S02E05", "eng")
+        assertEquals(1, v3List.size)
+        assertEquals("OpenSubtitles v3", v3List[0].source)
+
+        val podXml = """<results><subtitle><pid>99</pid><release>Dune.2021.1080p</release><languageName>English</languageName><downloads>500</downloads><rating>9.0</rating></subtitle></results>"""
+        val podList = com.mxvrx.player.core.OnlineSubtitleClient.parsePodnapisiXml(podXml, "en")
+        assertEquals(1, podList.size)
+        assertEquals("Dune.2021.1080p", podList[0].fileName)
+
+        // Verify ZIP extraction for Podnapisi archives
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("movie.srt"))
+            zos.write("1\n00:00:01,000 --> 00:00:03,000\nHello MXG\n".toByteArray())
+            zos.closeEntry()
+        }
+        val (name, ext, bytes) = com.mxvrx.player.core.OnlineSubtitleClient.extractSubtitleBytes(baos.toByteArray(), "fallback", "srt")
+        assertEquals("movie.srt", name)
+        assertEquals("srt", ext)
+        assertTrue(String(bytes).contains("Hello MXG"))
+    }
+
+    @Test
+    fun settingsThemeModeAndNewColorProfilesRoundTrip() {
+        val original = com.mxvrx.player.core.UserSettings(
+            themeMode = com.mxvrx.player.core.ThemeMode.SYSTEM
+        )
+        val restored = com.mxvrx.player.core.UserSettings.fromJson(original.toJson().toString())
+        assertEquals(com.mxvrx.player.core.ThemeMode.SYSTEM, restored.themeMode)
+        assertEquals(8, com.mxvrx.player.core.VideoFilterPreset.entries.size)
+    }
 }

@@ -123,9 +123,16 @@ class MainActivity : ComponentActivity() {
                 pendingExternalUri = null
             }
 
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val resolvedDarkTheme = when (settings.themeMode) {
+                com.mxvrx.player.core.ThemeMode.SYSTEM -> systemDark
+                com.mxvrx.player.core.ThemeMode.DARK -> true
+                com.mxvrx.player.core.ThemeMode.LIGHT -> false
+            }
+
             MxvRxTheme(
                 themeId = settings.themeId,
-                darkTheme = if (activeVideo != null && settings.alwaysDarkPlayer) true else settings.darkMode,
+                darkTheme = if (activeVideo != null && settings.alwaysDarkPlayer) true else resolvedDarkTheme,
                 amoledDark = settings.amoledDark
             ) {
                 val current = activeVideo

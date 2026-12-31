@@ -54,18 +54,29 @@ enum class DecoderChoice(val id: String, val label: String) {
     }
 }
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("Follow System"),
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
 enum class VideoFilterPreset(
     val label: String,
     val brightness: Float = 1f,
     val contrast: Float = 1f,
-    val saturation: Float = 1f
+    val saturation: Float = 1f,
+    val rGain: Float = 1f,
+    val gGain: Float = 1f,
+    val bGain: Float = 1f
 ) {
-    NORMAL("Original", 1f, 1f, 1f),
-    VIVID("Vivid", 1.05f, 1.15f, 1.30f),
-    CINEMA("Cinema", 0.96f, 1.12f, 1.08f),
-    DRAMATIC("Dramatic", 0.92f, 1.25f, 0.90f),
-    DEEP_BLACK("Deep Black", 0.88f, 1.22f, 1.10f),
-    SOFT("Soft", 1.06f, 0.92f, 0.95f)
+    NORMAL("Standard", 1f, 1f, 1f),
+    CARTOON("Cartoon / Anime", 1.04f, 1.24f, 1.48f),
+    CINEMA("Cinema / Movie", 0.96f, 1.14f, 1.06f, rGain = 1.04f, gGain = 1.00f, bGain = 0.94f),
+    VIVID("Vivid", 1.05f, 1.18f, 1.35f),
+    WARM("Warm", 1.02f, 1.04f, 1.08f, rGain = 1.10f, gGain = 1.02f, bGain = 0.86f),
+    COOL("Cool", 1.01f, 1.05f, 1.04f, rGain = 0.90f, gGain = 1.00f, bGain = 1.12f),
+    NIGHT("Night / Eye Comfort", 0.88f, 0.94f, 0.88f, rGain = 1.06f, gGain = 0.94f, bGain = 0.72f),
+    MONOCHROME("Monochrome / B&W", 1.0f, 1.15f, 0.0f)
 }
 
 enum class SubtitleFontStyle(val label: String) {
@@ -121,6 +132,7 @@ enum class SortOrder(val label: String) {
 data class UserSettings(
     // Appearance & Theme
     val themeId: AppThemeId = AppThemeId.PURPLE,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val amoledDark: Boolean = false,
     val darkMode: Boolean = true,
     val alwaysDarkPlayer: Boolean = true,
@@ -241,10 +253,11 @@ data class UserSettings(
     val newBadgeDays: Int get() = (newBadgeHours / 24).coerceAtLeast(1)
 
     fun toJson(): JSONObject = JSONObject().apply {
-        put("version", 3)
+        put("version", 4)
         put("themeId", themeId.name)
+        put("themeMode", themeMode.name)
         put("amoledDark", amoledDark)
-        put("darkMode", darkMode)
+        put("darkMode", themeMode != ThemeMode.LIGHT)
         put("alwaysDarkPlayer", alwaysDarkPlayer)
         put("showFormatBadges", showFormatBadges)
         put("playerOverlayOpacity", playerOverlayOpacity.toDouble())
@@ -353,10 +366,17 @@ data class UserSettings(
                     for (i in 0 until arr.length()) arr.optString(i)?.takeIf { it.isNotBlank() }?.let(::add)
                 }
             }
+            val legacyDark = o.optBoolean("darkMode", d.darkMode)
+            val parsedThemeMode = runCatching {
+                val rawMode = o.optString("themeMode", "")
+                if (rawMode.isNotBlank()) ThemeMode.valueOf(rawMode)
+                else if (legacyDark) ThemeMode.DARK else ThemeMode.LIGHT
+            }.getOrDefault(if (legacyDark) ThemeMode.DARK else ThemeMode.LIGHT)
             return UserSettings(
                 themeId = runCatching { AppThemeId.valueOf(o.optString("themeId", d.themeId.name)) }.getOrDefault(d.themeId),
+                themeMode = parsedThemeMode,
                 amoledDark = o.optBoolean("amoledDark", d.amoledDark),
-                darkMode = o.optBoolean("darkMode", d.darkMode),
+                darkMode = parsedThemeMode != ThemeMode.LIGHT,
                 alwaysDarkPlayer = o.optBoolean("alwaysDarkPlayer", d.alwaysDarkPlayer),
                 showFormatBadges = o.optBoolean("showFormatBadges", d.showFormatBadges),
                 playerOverlayOpacity = o.optDouble("playerOverlayOpacity", d.playerOverlayOpacity.toDouble()).toFloat().coerceIn(0.0f, 1.0f),

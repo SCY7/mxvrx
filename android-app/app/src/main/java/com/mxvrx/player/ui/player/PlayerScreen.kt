@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
@@ -232,18 +233,21 @@ fun PlayerScreen(
     var statsVisible by remember { mutableStateOf(false) }
     var thermalAdvice by remember { mutableStateOf(ThermalAdvice()) }
 
-    // Spatially accurate edge-matched Ambient Mode (48x27 live frame + GPU blur + 320ms crossfade)
+    // Spatially accurate edge-matched Ambient Mode (EMA luminance + crop hysteresis + 420ms crossfade)
+    val isLargeScreenDevice = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
     var ambientPrevBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var ambientCurrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var ambientLuminance by remember { mutableFloatStateOf(0f) }
     var ambientCropFractions by remember { mutableStateOf(SeekPhysics.ActivePictureFractions()) }
+    val ambientLumSmoother = remember { SeekPhysics.AmbientLuminanceSmoother(alpha = 0.16f) }
+    val ambientCropHysteresis = remember { SeekPhysics.CropHysteresis(deadband = 0.035f, confirmFrames = 5) }
     val ambientFadeAnim = remember { Animatable(1f) }
     val ambientSaturationFilter = remember {
         val cm = ColorMatrix().apply { setToSaturation(1.38f) }
         ColorFilter.colorMatrix(cm)
     }
 
-    // Background-cached Seek Preview (starts after ~1% continuous playback, instant full-screen lookup)
+    // Background-cached Seek Preview (higher-res on tablets 640x360, phones 480x270)
     val seekPreviewManager = remember(context) { SeekPreviewManager(context) }
     val seekCachedCount by seekPreviewManager.cachedCountFlow.collectAsState()
     val seekTotalSlots by seekPreviewManager.totalSlotsFlow.collectAsState()
@@ -255,12 +259,13 @@ fun PlayerScreen(
     var lastLiveSeekFallbackMs by remember { mutableLongStateOf(0L) }
     var subAdjustHud by remember { mutableStateOf<String?>(null) }
 
-    // Audio DSP state
+    // Audio DSP state + live Audio Delay
     var volumeBoostPercent by remember { mutableFloatStateOf(100f) }
     var eqPreset by remember { mutableStateOf(settings.eqPreset) }
     val eqBands = remember { FloatArray(10) { 0f } }
     var nightMode by remember { mutableStateOf(settings.nightMode) }
     var audioBalance by remember { mutableFloatStateOf(0f) }
+    var audioDelayMs by remember { mutableLongStateOf(settings.defaultAudioDelayMs) }
     var customEqActive by remember { mutableStateOf(false) }
 
     // Dual subtitle state
@@ -298,6 +303,7 @@ fun PlayerScreen(
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSubSheet by remember { mutableStateOf(false) }
     var showOnlineSubSheet by remember { mutableStateOf(false) }
+    var showWatchPartySheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showFolderSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
@@ -358,6 +364,55 @@ fun PlayerScreen(
     val chapters by engine.chaptersFlow.collectAsState()
     val detectedIntroRange by engine.introRangeFlow.collectAsState()
     val detectedOutroStartMs by engine.outroStartMsFlow.collectAsState()
+
+    val watchPartyManager = remember {
+        com.mxvrx.player.core.WatchPartyManager(
+            onRemoteSync = { payload, targetPosMs, correction ->
+                scope.launch(Dispatchers.Main) {
+                    val p = engine.exoPlayer
+                    when (payload.action) {
+                        com.mxvrx.player.core.WatchPartyAction.PLAY -> {
+                            runCatching { p.play() }
+                        }
+                        com.mxvrx.player.core.WatchPartyAction.PAUSE -> {
+                            runCatching { p.pause() }
+                        }
+                        com.mxvrx.player.core.WatchPartyAction.SPEED -> {
+                            speed = payload.playbackSpeed
+                            engine.setPlaybackSpeedAndPitch(speed, pitch)
+                        }
+                        else -> {}
+                    }
+                    when (correction) {
+                        is com.mxvrx.player.core.DriftCorrection.DirectSeek -> {
+                            runCatching { p.seekTo(correction.targetPosMs.coerceIn(0L, durationMs)) }
+                            positionMs = correction.targetPosMs.coerceIn(0L, durationMs)
+                            if (payload.action == com.mxvrx.player.core.WatchPartyAction.SEEK) {
+                                toastMsg = "Watch Party synced → ${MediaRepository.formatDuration(positionMs)}"
+                            }
+                        }
+                        is com.mxvrx.player.core.DriftCorrection.SpeedNudge -> {
+                            engine.setPlaybackSpeedAndPitch(correction.temporarySpeed, pitch)
+                        }
+                        com.mxvrx.player.core.DriftCorrection.None -> {
+                            if (payload.isPlaying && abs(p.playbackParameters.speed - payload.playbackSpeed) > 0.01f) {
+                                engine.setPlaybackSpeedAndPitch(payload.playbackSpeed, pitch)
+                            }
+                        }
+                    }
+                }
+            },
+            currentPlaybackState = {
+                val p = runCatching { engine.exoPlayer }.getOrNull()
+                Triple(
+                    p?.currentPosition?.coerceAtLeast(0L) ?: positionMs,
+                    p?.isPlaying ?: isPlaying,
+                    speed
+                )
+            }
+        )
+    }
+    val watchPartyState by watchPartyManager.state.collectAsState()
 
     val openSubFile = { targetUri: Uri, isPrimary: Boolean ->
         runCatching {
@@ -452,11 +507,15 @@ fun PlayerScreen(
         }
 
         // Reset seek preview cache for this video & load embedded/sidecar chapters + subtitles async
-        seekPreviewManager.resetForVideo(video.uri, video.durationMs)
+        audioDelayMs = settings.defaultAudioDelayMs
+        engine.setAudioDelayMs(audioDelayMs)
+        seekPreviewManager.resetForVideo(video.uri, video.durationMs, isLargeScreen = isLargeScreenDevice)
         continuousPlayedMs = 0L
         ambientPrevBitmap = null
         ambientCurrBitmap = null
         ambientLuminance = 0f
+        ambientLumSmoother.reset()
+        ambientCropHysteresis.reset()
         ambientCropFractions = SeekPhysics.ActivePictureFractions()
 
         launch(Dispatchers.IO) {
@@ -506,9 +565,14 @@ fun PlayerScreen(
         if (durationMs < 5_000L) Long.MAX_VALUE
         else (durationMs * 0.01).toLong().coerceIn(2_000L, 25_000L)
     }
-    LaunchedEffect(video.uri, continuousPlayedMs >= previewThresholdMs, durationMs) {
+    LaunchedEffect(video.uri, continuousPlayedMs >= previewThresholdMs, durationMs, isLargeScreenDevice) {
         if (durationMs >= 5_000L && continuousPlayedMs >= previewThresholdMs && !seekPreviewManager.isCachingStarted) {
-            seekPreviewManager.startBackgroundCachingIfReady(video.uri, durationMs, positionMs)
+            seekPreviewManager.startBackgroundCachingIfReady(
+                uri = video.uri,
+                currentDurationMs = durationMs,
+                anchorPositionMs = positionMs,
+                isLargeScreen = isLargeScreenDevice
+            )
         }
     }
 
@@ -527,12 +591,14 @@ fun PlayerScreen(
         }
     }
 
-    // Spatially accurate, edge-matched live Ambient Mode (~10 fps, 48x27 frame, baked-in bar crop + heavy blur)
+    // Anti-flicker spatially accurate Ambient Mode (~7 fps, EMA luminance + crop hysteresis + 420ms crossfade)
     LaunchedEffect(settings.ambientModeEnabled, settings.useTextureView, isPlaying, playerViewRef) {
         if (!settings.ambientModeEnabled || !settings.useTextureView) {
             ambientPrevBitmap = null
             ambientCurrBitmap = null
             ambientLuminance = 0f
+            ambientLumSmoother.reset()
+            ambientCropHysteresis.reset()
             ambientCropFractions = SeekPhysics.ActivePictureFractions()
             return@LaunchedEffect
         }
@@ -541,34 +607,34 @@ fun PlayerScreen(
             if (tv != null && isPlaying) {
                 val sampled = runCatching { tv.getBitmap(48, 27) }.getOrNull()
                 if (sampled != null) {
-                    val activeBounds = SeekPhysics.detectActivePictureBounds(sampled)
-                    val activeFrame = if (activeBounds.hasAnyBars) {
-                        val r = activeBounds.toRect(sampled.width, sampled.height)
+                    val rawBounds = SeekPhysics.detectActivePictureBounds(sampled)
+                    val stableBounds = ambientCropHysteresis.update(rawBounds)
+                    val activeFrame = if (stableBounds.hasAnyBars) {
+                        val r = stableBounds.toRect(sampled.width, sampled.height)
                         runCatching {
                             Bitmap.createBitmap(sampled, r.left, r.top, r.width().coerceAtLeast(2), r.height().coerceAtLeast(2))
                         }.getOrDefault(sampled)
                     } else sampled
-                    val lum = computeMeanLuminance(activeFrame)
+                    val rawLum = computeMeanLuminance(activeFrame)
+                    val smoothLum = ambientLumSmoother.update(rawLum)
                     val blurred = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        // GPU RenderEffect adds heavy blur; a light 1-pass pre-blur removes harsh blockiness
                         boxBlurBitmap(activeFrame, radius = 2, passes = 1)
                     } else {
-                        // Pre-API 31: smooth multi-pass box blur on tiny bitmap (<0.1ms!)
                         boxBlurBitmap(activeFrame, radius = 3, passes = 3)
                     }
                     if (activeFrame !== sampled && activeFrame !== blurred) activeFrame.recycle()
                     if (blurred !== sampled) sampled.recycle()
                     ambientPrevBitmap = ambientCurrBitmap
                     ambientCurrBitmap = blurred
-                    ambientLuminance = lum
-                    ambientCropFractions = activeBounds
+                    ambientLuminance = smoothLum
+                    ambientCropFractions = stableBounds
                     ambientFadeAnim.snapTo(0f)
                     launch {
-                        ambientFadeAnim.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+                        ambientFadeAnim.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
                     }
                 }
             }
-            delay(100) // ~10 fps low-overhead sampling
+            delay(140) // Calm ~7 fps sampling paired with 420ms crossfade eliminates flickering!
         }
     }
 
@@ -667,6 +733,7 @@ fun PlayerScreen(
             }
         }
         onDispose {
+            watchPartyManager.release()
             seekPreviewManager.release()
             MxgMediaService.activeCallbacks = null
             if (exitingExplicitly || !currentSettingsState.backgroundPlayback) {
@@ -786,6 +853,7 @@ fun PlayerScreen(
         showAudioSheet,
         showSubSheet,
         showOnlineSubSheet,
+        showWatchPartySheet,
         showMoreSheet,
         showFolderSheet,
         showChaptersSheet,
@@ -798,7 +866,7 @@ fun PlayerScreen(
     ) {
         if (controlsVisible && isPlaying && !isScrubbing &&
             !showDecoderSheet && !showAudioSheet && !showSubSheet &&
-            !showOnlineSubSheet && !showMoreSheet && !showFolderSheet &&
+            !showOnlineSubSheet && !showWatchPartySheet && !showMoreSheet && !showFolderSheet &&
             !showChaptersSheet && !showAspectSheet && !showSpeedSheet &&
             !showMediaInfoPopover && !showSpeedPopover && !showAspectPopover
         ) {
@@ -920,13 +988,15 @@ fun PlayerScreen(
 
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = true)
+            val primaryPointerId = down.id
             val downTime = System.currentTimeMillis()
             val downX = down.position.x
             var mode = 0 // 0=undecided, 1=vertical, 2=horizontal, 3=pinch, 4=longPressSpeed
             var totalDragDpX = 0f
             var totalDragDpY = 0f
             var seekDragStartPxX = downX
-            val slopDp = 10f
+            var lastSeekPxX = downX
+            val slopDp = if (isLargeScreenDevice) 10f else 12f
 
             // Continuous float accumulators initialized ONCE per drag (fixes stuck/jumpy tablet volume!)
             val startSysRatio = runCatching {
@@ -963,6 +1033,11 @@ fun PlayerScreen(
 
                     if (pressed.size >= 2 && settings.gesturePinchZoomEnabled) {
                         lpJob?.cancel()
+                        // Once strictly locked to horizontal seek (mode 2), ignore stray edge palms/fingers on phones
+                        if (mode == 2) {
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
                         mode = 3
                         val zoom = event.calculateZoom()
                         val pan = event.calculatePan()
@@ -981,18 +1056,24 @@ fun PlayerScreen(
                         continue
                     }
 
-                    val change = pressed.first()
-                    val dxDp = (change.position.x - change.previousPosition.x) / density
-                    val dyDp = (change.position.y - change.previousPosition.y) / density
+                    // Always follow the original pointer ID so lifting/touching a second finger never causes a jump!
+                    val change = pressed.firstOrNull { it.id == primaryPointerId } ?: break
+                    val dxPx = change.position.x - change.previousPosition.x
+                    val dyPx = change.position.y - change.previousPosition.y
+                    val dxDp = dxPx / density
+                    val dyDp = dyPx / density
                     totalDragDpX += dxDp
                     totalDragDpY += dyDp
 
                     if (mode == 0 && (abs(totalDragDpX) > slopDp || abs(totalDragDpY) > slopDp)) {
                         lpJob?.cancel()
-                        if (abs(totalDragDpX) > abs(totalDragDpY)) {
-                            if (settings.gestureSeekEnabled) {
+                        val isClearHorizontal = abs(totalDragDpX) > abs(totalDragDpY) * 1.25f
+                        val isClearVertical = abs(totalDragDpY) > abs(totalDragDpX) * 1.15f
+                        when {
+                            isClearHorizontal && settings.gestureSeekEnabled -> {
                                 mode = 2
                                 seekDragStartPxX = change.position.x
+                                lastSeekPxX = change.position.x
                                 scrubStart = runCatching { livePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                                 scrubTarget = scrubStart
                                 previewStartMs = scrubStart
@@ -1001,11 +1082,12 @@ fun PlayerScreen(
                                 isScrubbing = true
                                 previewVisible = true
                                 engine.setFastSeek(true)
-                            } else {
-                                break
                             }
-                        } else {
-                            mode = 1
+                            isClearVertical -> mode = 1
+                            !isClearHorizontal && !isClearVertical -> {
+                                // Ambiguous diagonal — wait a few more dp before locking
+                            }
+                            else -> break
                         }
                     }
 
@@ -1063,13 +1145,18 @@ fun PlayerScreen(
                         }
                         2 -> {
                             change.consume()
-                            val dxPxFromStart = change.position.x - seekDragStartPxX
-                            val dxCm = SeekPhysics.pixelsToCm(dxPxFromStart, xdpi, density)
-                            val deltaMs = SeekPhysics.computeSeekDeltaMs(dxCm, settings.seekSwipeSensitivity)
-                            scrubTarget = (scrubStart + deltaMs).coerceIn(0L, durationMs)
-                            previewPosMs = scrubTarget
-                            positionMs = scrubTarget // Live-sync bottom seekbar thumb, progress & timestamp!
-                            previewVisible = true
+                            val stepPx = change.position.x - lastSeekPxX
+                            lastSeekPxX = change.position.x
+                            // Guard against spurious single-frame jumps (> 40% of screen width in one tick)
+                            if (abs(stepPx) < size.width * 0.4f) {
+                                val dxPxFromStart = change.position.x - seekDragStartPxX
+                                val dxCm = SeekPhysics.pixelsToCm(dxPxFromStart, xdpi, density)
+                                val deltaMs = SeekPhysics.computeSeekDeltaMs(dxCm, settings.seekSwipeSensitivity)
+                                scrubTarget = (scrubStart + deltaMs).coerceIn(0L, durationMs)
+                                previewPosMs = scrubTarget
+                                positionMs = scrubTarget // Live-sync bottom seekbar thumb, progress & timestamp!
+                                previewVisible = true
+                            }
                         }
                         4 -> {
                             change.consume()
@@ -1092,9 +1179,15 @@ fun PlayerScreen(
                         isScrubbing = false
                         previewVisible = false
                         engine.setFastSeek(false)
-                        if (abs(scrubTarget - scrubStart) > 250L) {
+                        if (abs(scrubTarget - scrubStart) > 100L) {
                             runCatching { livePlayer.seekTo(scrubTarget) }
                             positionMs = scrubTarget
+                            watchPartyManager.publishLocalAction(
+                                com.mxvrx.player.core.WatchPartyAction.SEEK,
+                                scrubTarget,
+                                isPlaying,
+                                speed
+                            )
                         }
                     }
                     3 -> {
@@ -1126,6 +1219,7 @@ fun PlayerScreen(
                                         positionMs = nextPos
                                         seekAccumMs += delta
                                         seekAccumLastMs = now
+                                        watchPartyManager.publishLocalAction(com.mxvrx.player.core.WatchPartyAction.SEEK, nextPos, isPlaying, speed)
                                     }
                                     downX > third * 2f -> {
                                         val delta = settings.doubleTapSeekSeconds * 1000L
@@ -1134,9 +1228,17 @@ fun PlayerScreen(
                                         positionMs = nextPos
                                         seekAccumMs += delta
                                         seekAccumLastMs = now
+                                        watchPartyManager.publishLocalAction(com.mxvrx.player.core.WatchPartyAction.SEEK, nextPos, isPlaying, speed)
                                     }
                                     else -> {
-                                        runCatching { if (livePlayer.isPlaying) livePlayer.pause() else livePlayer.play() }
+                                        val willPlay = !livePlayer.isPlaying
+                                        runCatching { if (willPlay) livePlayer.play() else livePlayer.pause() }
+                                        watchPartyManager.publishLocalAction(
+                                            if (willPlay) com.mxvrx.player.core.WatchPartyAction.PLAY else com.mxvrx.player.core.WatchPartyAction.PAUSE,
+                                            positionMs,
+                                            willPlay,
+                                            speed
+                                        )
                                     }
                                 }
                             } else {
@@ -1286,6 +1388,13 @@ fun PlayerScreen(
                         playerViewRef = view
                     },
                     modifier = if (settings.useTextureView) {
+                        val colorFilterEffect = remember(filterPreset) {
+                            if (filterPreset != VideoFilterPreset.NORMAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                AndroidRenderEffect.createColorFilterEffect(
+                                    android.graphics.ColorMatrixColorFilter(buildVideoColorMatrix(filterPreset))
+                                ).asComposeRenderEffect()
+                            } else null
+                        }
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -1293,7 +1402,10 @@ fun PlayerScreen(
                                 scaleY = if (flippedVertical) -zoomScale else zoomScale
                                 translationX = panX
                                 translationY = panY
-                                alpha = filterPreset.brightness.coerceIn(0.65f, 1f)
+                                alpha = filterPreset.brightness.coerceIn(0.75f, 1f)
+                                if (colorFilterEffect != null) {
+                                    renderEffect = colorFilterEffect
+                                }
                                 if (bakedBarClipShape != null) {
                                     shape = bakedBarClipShape
                                     clip = true
@@ -1305,13 +1417,16 @@ fun PlayerScreen(
                 )
             }
 
-            if (filterPreset != VideoFilterPreset.NORMAL) {
+            // Fallback subtle overlay tint for pre-API 31 devices or SurfaceView mode
+            if (filterPreset != VideoFilterPreset.NORMAL && (!settings.useTextureView || Build.VERSION.SDK_INT < Build.VERSION_CODES.S)) {
                 val tint = when (filterPreset) {
+                    VideoFilterPreset.CARTOON -> Color(0x14EC4899)
                     VideoFilterPreset.CINEMA -> Color(0x16FF9800)
-                    VideoFilterPreset.DEEP_BLACK -> Color(0x22000000)
-                    VideoFilterPreset.DRAMATIC -> Color(0x181E3A8A)
                     VideoFilterPreset.VIVID -> Color(0x127C3AED)
-                    VideoFilterPreset.SOFT -> Color(0x14FFFFFF)
+                    VideoFilterPreset.WARM -> Color(0x1AFF8A00)
+                    VideoFilterPreset.COOL -> Color(0x180EA5E9)
+                    VideoFilterPreset.NIGHT -> Color(0x28F59E0B)
+                    VideoFilterPreset.MONOCHROME -> Color(0x33000000)
                     else -> Color.Transparent
                 }
                 Box(Modifier.fillMaxSize().background(tint))
@@ -1898,6 +2013,14 @@ fun PlayerScreen(
                                     )
                                 }
                             }
+                            IconButton(onClick = { showWatchPartySheet = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    Icons.Rounded.Groups,
+                                    "Watch Party",
+                                    tint = if (watchPartyState.active) Color(0xFF34D399) else Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                             IconButton(onClick = { showAudioSheet = true }, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Rounded.GraphicEq, "Audio Tracks & EQ", tint = Color.White, modifier = Modifier.size(20.dp))
                             }
@@ -1907,6 +2030,17 @@ fun PlayerScreen(
                             IconButton(onClick = { showMoreSheet = true }, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Rounded.MoreVert, "More Tools", tint = Color.White, modifier = Modifier.size(20.dp))
                             }
+                        }
+                    }
+
+                    if (watchPartyState.active) {
+                        Box(Modifier.fillMaxWidth()) {
+                            WatchPartyStatusPill(
+                                state = watchPartyState,
+                                overlayOpacity = overlayOpacity,
+                                onClick = { showWatchPartySheet = true },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
                         }
                     }
 
@@ -1952,6 +2086,12 @@ fun PlayerScreen(
                                 onSpeedChange = { s ->
                                     speed = s
                                     engine.setPlaybackSpeedAndPitch(speed, pitch)
+                                    watchPartyManager.publishLocalAction(
+                                        com.mxvrx.player.core.WatchPartyAction.SPEED,
+                                        positionMs,
+                                        isPlaying,
+                                        s
+                                    )
                                 },
                                 onPitchChange = { p ->
                                     pitch = p
@@ -2028,6 +2168,12 @@ fun PlayerScreen(
                                 engine.setFastSeek(false)
                                 positionMs = target
                                 runCatching { livePlayer.seekTo(target) }
+                                watchPartyManager.publishLocalAction(
+                                    com.mxvrx.player.core.WatchPartyAction.SEEK,
+                                    target,
+                                    isPlaying,
+                                    speed
+                                )
                             }
                         )
                         Text(
@@ -2042,17 +2188,20 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Bottom Row: 3 Split Liquid Glass Capsules
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // CAPSULE 1 (LEFT): Utility Dock (all icons on tablet; horizontal scroll w/ subtle edge fade on phone!)
+                    // Bottom Row: 3 Split Liquid Glass Capsules — Center Play/Pause STRICTLY centered!
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val centerEstWidth = if (settings.showPrevNextButtons) {
+                            if (isTabletWidth) 150.dp else 132.dp
+                        } else {
+                            if (isTabletWidth) 62.dp else 56.dp
+                        }
+                        val sideMaxWidth = ((maxWidth - centerEstWidth) / 2f - 8.dp).coerceAtLeast(72.dp)
+
+                        // CAPSULE 1 (LEFT): Utility Dock (constrained to left half, horizontally scrollable when narrow!)
                         val dockContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier
-                                    .then(if (isTabletWidth) Modifier else Modifier.horizontalScroll(dockScrollState))
+                                    .horizontalScroll(dockScrollState)
                                     .padding(horizontal = 6.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -2218,11 +2367,12 @@ fun PlayerScreen(
 
                         Box(
                             modifier = Modifier
-                                .then(if (isTabletWidth) Modifier else Modifier.weight(1f, fill = false).padding(end = 8.dp))
+                                .align(Alignment.CenterStart)
+                                .widthIn(max = sideMaxWidth)
                                 .liquidGlassCapsule(opacity = overlayOpacity.coerceAtLeast(0.45f))
                         ) {
                             dockContent()
-                            if (!isTabletWidth && dockScrollState.canScrollForward) {
+                            if (dockScrollState.canScrollForward) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
@@ -2231,7 +2381,7 @@ fun PlayerScreen(
                                         .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xCC141720))))
                                 )
                             }
-                            if (!isTabletWidth && dockScrollState.canScrollBackward) {
+                            if (dockScrollState.canScrollBackward) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
@@ -2242,9 +2392,10 @@ fun PlayerScreen(
                             }
                         }
 
-                        // CAPSULE 2 (CENTER): Prev / Play-Pause (luminous glass ring, NO purple circle!) / Next
+                        // CAPSULE 2 (CENTER): Prev / Play-Pause STRICTLY centered!
                         Row(
                             modifier = Modifier
+                                .align(Alignment.Center)
                                 .liquidGlassCapsule(opacity = overlayOpacity.coerceAtLeast(0.48f))
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2269,7 +2420,14 @@ fun PlayerScreen(
                                     .size(if (isTabletWidth) 46.dp else 40.dp)
                                     .liquidGlassActiveChip(active = true, accent = Color.White, shape = CircleShape)
                                     .clickable {
-                                        runCatching { if (livePlayer.isPlaying) livePlayer.pause() else livePlayer.play() }
+                                        val willPlay = !livePlayer.isPlaying
+                                        runCatching { if (willPlay) livePlayer.play() else livePlayer.pause() }
+                                        watchPartyManager.publishLocalAction(
+                                            if (willPlay) com.mxvrx.player.core.WatchPartyAction.PLAY else com.mxvrx.player.core.WatchPartyAction.PAUSE,
+                                            positionMs,
+                                            willPlay,
+                                            speed
+                                        )
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2299,7 +2457,8 @@ fun PlayerScreen(
                         // CAPSULE 3 (RIGHT): PiP + Aspect Ratio / Zoom
                         Row(
                             modifier = Modifier
-                                .padding(start = if (isTabletWidth) 0.dp else 8.dp)
+                                .align(Alignment.CenterEnd)
+                                .widthIn(max = sideMaxWidth)
                                 .liquidGlassCapsule(opacity = overlayOpacity.coerceAtLeast(0.45f))
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2375,6 +2534,12 @@ fun PlayerScreen(
             onSpeedChange = { s ->
                 speed = s
                 engine.setPlaybackSpeedAndPitch(speed, pitch)
+                watchPartyManager.publishLocalAction(
+                    com.mxvrx.player.core.WatchPartyAction.SPEED,
+                    positionMs,
+                    isPlaying,
+                    speed
+                )
             },
             onPitchChange = { p ->
                 pitch = p
@@ -2400,6 +2565,12 @@ fun PlayerScreen(
             onJumpChapter = { target ->
                 runCatching { livePlayer.seekTo(target) }
                 positionMs = target
+                watchPartyManager.publishLocalAction(
+                    com.mxvrx.player.core.WatchPartyAction.SEEK,
+                    target,
+                    isPlaying,
+                    speed
+                )
             },
             onDismiss = { showChaptersSheet = false }
         )
@@ -2428,6 +2599,7 @@ fun PlayerScreen(
             nightMode = nightMode,
             audioBalance = audioBalance,
             pitch = pitch,
+            audioDelayMs = audioDelayMs,
             onSelectAudioTrack = { engine.selectTrack(it) },
             onBoostChange = {
                 volumeBoostPercent = it
@@ -2461,7 +2633,24 @@ fun PlayerScreen(
                 engine.setPlaybackSpeedAndPitch(speed, pitch)
                 onSettingsUpdate { it.copy(defaultPitch = p) }
             },
+            onAudioDelayChange = { ms ->
+                audioDelayMs = ms
+                engine.setAudioDelayMs(ms)
+                onSettingsUpdate { it.copy(defaultAudioDelayMs = ms) }
+            },
             onDismiss = { showAudioSheet = false }
+        )
+    }
+    if (showWatchPartySheet) {
+        WatchPartyModalSheet(
+            state = watchPartyState,
+            onHostRoom = { nick, shared -> watchPartyManager.hostRoom(nick, shared) },
+            onJoinRoom = { code, nick -> watchPartyManager.joinRoom(code, nick) },
+            onToggleSharedControl = { watchPartyManager.setSharedControl(it) },
+            onForceResync = { watchPartyManager.requestResync() },
+            onLeaveRoom = { watchPartyManager.leaveRoom() },
+            onMessage = { toastMsg = it },
+            onDismiss = { showWatchPartySheet = false }
         )
     }
     if (showSubSheet) {
@@ -2779,4 +2968,21 @@ private fun SubtitlePill(
     ) {
         Text(text = text, style = style)
     }
+}
+
+private fun buildVideoColorMatrix(preset: VideoFilterPreset): android.graphics.ColorMatrix {
+    val sat = android.graphics.ColorMatrix().apply { setSaturation(preset.saturation) }
+    val c = preset.contrast
+    val t = 128f * (1f - c)
+    val b = (preset.brightness - 1f) * 255f
+    val tone = android.graphics.ColorMatrix(
+        floatArrayOf(
+            c * preset.rGain, 0f, 0f, 0f, t + b,
+            0f, c * preset.gGain, 0f, 0f, t + b,
+            0f, 0f, c * preset.bGain, 0f, t + b,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    tone.postConcat(sat)
+    return tone
 }

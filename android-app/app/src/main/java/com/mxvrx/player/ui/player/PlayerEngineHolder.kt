@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import com.mxvrx.player.core.AudioDelayProcessor
 import com.mxvrx.player.core.ChapterLoader
 import com.mxvrx.player.core.DecoderChoice
 import com.mxvrx.player.core.FormatBadges
@@ -35,6 +36,7 @@ import com.mxvrx.player.core.MxvRxNative
 import com.mxvrx.player.core.RustDspAudioProcessor
 import com.mxvrx.player.core.SubtitleAnalysis
 import com.mxvrx.player.core.ThermalAdvice
+import com.mxvrx.player.core.TrackLabelFormatter
 import com.mxvrx.player.core.VideoChapter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +55,7 @@ data class TrackOption(
 
 /**
  * Owns the live Media3 ExoPlayer instance + Rust HW/HW+/SW supervisor + FFmpeg audio renderer +
- * Rust DSP AudioProcessor. Exposes [playerFlow] as a StateFlow so Compose/PlayerView ALWAYS
+ * AudioDelayProcessor + Rust DSP AudioProcessor. Exposes [playerFlow] as a StateFlow so Compose/PlayerView ALWAYS
  * stays bound to the active ExoPlayer (fixing the stale released-player black screen bug!).
  */
 @OptIn(UnstableApi::class)
@@ -67,7 +69,12 @@ class PlayerEngineHolder(
 ) {
     private val tag = "MXGEngine"
     private val dspBypassed = java.util.concurrent.atomic.AtomicBoolean(true)
+    private val audioDelayMsRef = java.util.concurrent.atomic.AtomicLong(0L)
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+
+    fun setAudioDelayMs(delayMs: Long) {
+        audioDelayMsRef.set(delayMs.coerceIn(-3_000L, 3_000L))
+    }
 
     val isDspBypassed: Boolean
         get() = dspBypassed.get()
@@ -150,8 +157,17 @@ class PlayerEngineHolder(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
-            val audioOpts = mutableListOf<TrackOption>()
-            val subOpts = mutableListOf<TrackOption>()
+            data class PendingTrack(
+                val gIdx: Int,
+                val tIdx: Int,
+                val lang: String,
+                val selected: Boolean,
+                val mime: String,
+                val group: Tracks.Group,
+                val meta: TrackLabelFormatter.RawTrackMeta
+            )
+            val pendingAudio = mutableListOf<PendingTrack>()
+            val pendingSubs = mutableListOf<PendingTrack>()
             tracks.groups.forEachIndexed { gIdx, group ->
                 val type = group.type
                 if (type == C.TRACK_TYPE_VIDEO && group.isSelected && group.length > 0) {
@@ -166,21 +182,20 @@ class PlayerEngineHolder(
                             currentChannels = fmt.channelCount.coerceAtLeast(1)
                         }
                         val lang = fmt.language ?: "und"
-                        val codecShort = fmt.sampleMimeType?.substringAfter('/')?.uppercase(Locale.ROOT) ?: ""
-                        val title = fmt.label?.takeIf { it.isNotBlank() } ?: buildString {
-                            append(lang.uppercase(Locale.ROOT))
-                            if (fmt.channelCount > 0) append(" • ${fmt.channelCount}ch")
-                            if (codecShort.isNotBlank()) append(" • $codecShort")
-                        }
-                        audioOpts.add(
-                            TrackOption(
-                                groupIndex = gIdx,
-                                trackIndex = tIdx,
-                                label = title,
-                                language = lang,
+                        pendingAudio.add(
+                            PendingTrack(
+                                gIdx = gIdx,
+                                tIdx = tIdx,
+                                lang = lang,
                                 selected = group.isTrackSelected(tIdx),
-                                mimeType = fmt.sampleMimeType ?: "",
-                                trackGroup = group
+                                mime = fmt.sampleMimeType ?: "",
+                                group = group,
+                                meta = TrackLabelFormatter.RawTrackMeta(
+                                    label = fmt.label,
+                                    language = fmt.language,
+                                    mimeType = fmt.sampleMimeType,
+                                    channelCount = fmt.channelCount
+                                )
                             )
                         )
                     }
@@ -188,21 +203,50 @@ class PlayerEngineHolder(
                     for (tIdx in 0 until group.length) {
                         val fmt = group.getTrackFormat(tIdx)
                         val lang = fmt.language ?: "und"
-                        val title = fmt.label?.takeIf { it.isNotBlank() } ?: lang.uppercase(Locale.ROOT)
-                        subOpts.add(
-                            TrackOption(
-                                groupIndex = gIdx,
-                                trackIndex = tIdx,
-                                label = title,
-                                language = lang,
+                        pendingSubs.add(
+                            PendingTrack(
+                                gIdx = gIdx,
+                                tIdx = tIdx,
+                                lang = lang,
                                 selected = group.isTrackSelected(tIdx),
-                                mimeType = fmt.sampleMimeType ?: "",
-                                trackGroup = group
+                                mime = fmt.sampleMimeType ?: "",
+                                group = group,
+                                meta = TrackLabelFormatter.RawTrackMeta(
+                                    label = fmt.label,
+                                    language = fmt.language,
+                                    mimeType = fmt.sampleMimeType
+                                )
                             )
                         )
                     }
                 }
             }
+
+            val audioLabels = TrackLabelFormatter.formatAudioLabels(pendingAudio.map { it.meta })
+            val audioOpts = pendingAudio.mapIndexed { i, p ->
+                TrackOption(
+                    groupIndex = p.gIdx,
+                    trackIndex = p.tIdx,
+                    label = audioLabels[i],
+                    language = p.lang,
+                    selected = p.selected,
+                    mimeType = p.mime,
+                    trackGroup = p.group
+                )
+            }.toMutableList()
+
+            val subLabels = TrackLabelFormatter.formatSubtitleLabels(pendingSubs.map { it.meta })
+            val subOpts = pendingSubs.mapIndexed { i, p ->
+                TrackOption(
+                    groupIndex = p.gIdx,
+                    trackIndex = p.tIdx,
+                    label = subLabels[i],
+                    language = p.lang,
+                    selected = p.selected,
+                    mimeType = p.mime,
+                    trackGroup = p.group
+                )
+            }.toMutableList()
 
             // Deterministic audio language priority: explicitly override when container DEFAULT picked wrong language (e.g. Hindi instead of English)
             if (!appliedAudioPrefForVideo && audioOpts.isNotEmpty() && preferredAudioLang.isNotBlank()) {
@@ -459,6 +503,7 @@ class PlayerEngineHolder(
 
     private fun buildPlayer(mode: DecoderChoice): ExoPlayer {
         val selector = buildSelectorForMode(mode)
+        val perPlayerDelayProcessor = AudioDelayProcessor(delayMsRef = audioDelayMsRef)
         val perPlayerProcessor = RustDspAudioProcessor(bypassFlag = dspBypassed)
         // CRITICAL FIX: HW previously used EXTENSION_RENDERER_MODE_OFF which disabled FFmpeg audio,
         // causing almost all MKV/HEVC files with AC3/EAC3/DTS/TrueHD/Opus audio to fail on HW!
@@ -480,7 +525,7 @@ class PlayerEngineHolder(
                 // Force Media3 SonicAudioProcessor instead of platform AudioTrack.setPlaybackParams
                 // so 2x+ playback preserves natural pitch with zero distortion and manual pitch works cleanly!
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(perPlayerProcessor))
+                    .setAudioProcessors(arrayOf<AudioProcessor>(perPlayerDelayProcessor, perPlayerProcessor))
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(false)
                     .build()

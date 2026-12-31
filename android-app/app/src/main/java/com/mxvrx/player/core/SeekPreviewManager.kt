@@ -44,7 +44,11 @@ class SeekPreviewManager(private val context: Context) {
     private var cachedSlots = BooleanArray(0)
     private var startedForActive: Boolean = false
 
-    private val decodedCache = object : LruCache<Int, Bitmap>(16) {
+    private var targetWidth = 480
+    private var targetHeight = 270
+    private var jpegQuality = 70
+
+    private val decodedCache = object : LruCache<Int, Bitmap>(14) {
         override fun sizeOf(key: Int, value: Bitmap): Int = 1
     }
 
@@ -57,10 +61,15 @@ class SeekPreviewManager(private val context: Context) {
     val isCachingStarted: Boolean
         get() = synchronized(lock) { startedForActive }
 
-    fun resetForVideo(uri: Uri, durationMsHint: Long) {
+    fun resetForVideo(uri: Uri, durationMsHint: Long, isLargeScreen: Boolean = false) {
         synchronized(lock) {
             clearDiskLocked()
             decodedCache.evictAll()
+            val (w, h, q, lru) = previewProfile(isLargeScreen)
+            targetWidth = w
+            targetHeight = h
+            jpegQuality = q
+            decodedCache.resize(lru)
             activeUri = uri.toString()
             durationMs = durationMsHint.coerceAtLeast(0L)
             intervalMs = SeekPhysics.adaptivePreviewIntervalMs(durationMs)
@@ -94,7 +103,8 @@ class SeekPreviewManager(private val context: Context) {
     suspend fun startBackgroundCachingIfReady(
         uri: Uri,
         currentDurationMs: Long,
-        anchorPositionMs: Long
+        anchorPositionMs: Long,
+        isLargeScreen: Boolean = false
     ) {
         val key = uri.toString()
         if (key.startsWith("http://", ignoreCase = true) || key.startsWith("https://", ignoreCase = true)) {
@@ -104,6 +114,11 @@ class SeekPreviewManager(private val context: Context) {
             if (activeUri != key || startedForActive || currentDurationMs < 5_000L) {
                 Quad(false, null, 0, 0)
             } else {
+                val (w, h, q, lru) = previewProfile(isLargeScreen)
+                targetWidth = w
+                targetHeight = h
+                jpegQuality = q
+                decodedCache.resize(lru)
                 durationMs = currentDurationMs
                 intervalMs = SeekPhysics.adaptivePreviewIntervalMs(currentDurationMs)
                 slotCount = computeSlotCount(currentDurationMs)
@@ -138,7 +153,7 @@ class SeekPreviewManager(private val context: Context) {
                         if (!isActive || synchronized(lock) { activeUri != key }) break
                         val tsMs = ((slot.toDouble() / (total - 1).coerceAtLeast(1)) * currentDurationMs).toLong()
                         val slotFile = File(dir, "f_${slot}.jpg")
-                        val ok = extractFrameToFile(mmr, tsMs, slotFile)
+                        val ok = extractFrameToFile(mmr, tsMs, slotFile, targetWidth, targetHeight, jpegQuality)
                         if (ok) {
                             synchronized(lock) {
                                 if (activeUri == key && slot < cachedSlots.size) {
@@ -188,26 +203,33 @@ class SeekPreviewManager(private val context: Context) {
         return bmp
     }
 
-    private fun extractFrameToFile(mmr: MediaMetadataRetriever, tsMs: Long, dest: File): Boolean {
+    private fun extractFrameToFile(
+        mmr: MediaMetadataRetriever,
+        tsMs: Long,
+        dest: File,
+        width: Int,
+        height: Int,
+        quality: Int
+    ): Boolean {
         return runCatching {
             val us = tsMs.coerceAtLeast(0L) * 1000L
             val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 mmr.getScaledFrameAtTime(
                     us,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    384,
-                    216
+                    width,
+                    height
                 )
             } else {
                 mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
-                    val scaled = Bitmap.createScaledBitmap(full, 384, 216, true)
+                    val scaled = Bitmap.createScaledBitmap(full, width, height, true)
                     if (scaled !== full) full.recycle()
                     scaled
                 }
             } ?: return@runCatching false
 
             FileOutputStream(dest).use { out ->
-                raw.compress(Bitmap.CompressFormat.JPEG, 68, out)
+                raw.compress(Bitmap.CompressFormat.JPEG, quality, out)
             }
             raw.recycle()
             dest.exists() && dest.length() > 128L
@@ -248,7 +270,13 @@ class SeekPreviewManager(private val context: Context) {
 
     private data class Quad(val ok: Boolean, val dir: File?, val total: Int, val anchor: Int)
 
+    data class PreviewProfile(val width: Int, val height: Int, val quality: Int, val lruSlots: Int)
+
     companion object {
+        fun previewProfile(isLargeScreen: Boolean): PreviewProfile =
+            if (isLargeScreen) PreviewProfile(width = 640, height = 360, quality = 72, lruSlots = 12)
+            else PreviewProfile(width = 480, height = 270, quality = 70, lruSlots = 16)
+
         fun computeSlotCount(durationMs: Long): Int {
             if (durationMs < 5_000L) return 0
             val interval = SeekPhysics.adaptivePreviewIntervalMs(durationMs)

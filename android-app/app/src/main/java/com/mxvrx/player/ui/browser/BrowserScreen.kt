@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -573,20 +575,59 @@ fun BrowserScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .liquidGlass(RoundedCornerShape(26.dp))
+                                .navigationBarsPadding()
+                                .padding(bottom = 12.dp, start = 20.dp, end = 20.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
-                                BrowserTab.entries.forEach { tab ->
-                                    NavigationBarItem(
-                                        selected = activeTab == tab,
-                                        onClick = {
-                                            onActiveTabChange(tab)
-                                            if (tab != BrowserTab.FOLDERS) onSelectedFolderPathChange(null)
-                                        },
-                                        icon = { TabIcon(tab) },
-                                        label = { Text(tab.label) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(58.dp)
+                                    .liquidGlass(
+                                        shape = RoundedCornerShape(999.dp),
+                                        borderWidth = 1.dp,
+                                        opacityOverride = if (MaterialTheme.colorScheme.background.luminance() < 0.4f) 0.24f else 0.88f
                                     )
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BrowserTab.entries.forEach { tab ->
+                                    val selected = activeTab == tab
+                                    val activeBg = MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (MaterialTheme.colorScheme.background.luminance() < 0.4f) 0.22f else 0.14f
+                                    )
+                                    val contentTint = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (selected) activeBg else Color.Transparent)
+                                            .clickable {
+                                                onActiveTabChange(tab)
+                                                if (tab != BrowserTab.FOLDERS) onSelectedFolderPathChange(null)
+                                            }
+                                            .padding(vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                                            androidx.compose.runtime.CompositionLocalProvider(
+                                                androidx.compose.material3.LocalContentColor provides contentTint
+                                            ) {
+                                                TabIcon(tab)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(1.dp))
+                                        Text(
+                                            text = tab.label,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = contentTint,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

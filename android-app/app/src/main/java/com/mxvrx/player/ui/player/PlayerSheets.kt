@@ -423,6 +423,7 @@ fun AudioEqSheet(
     nightMode: Boolean,
     audioBalance: Float,
     pitch: Float,
+    audioDelayMs: Long,
     onSelectAudioTrack: (TrackOption) -> Unit,
     onBoostChange: (Float) -> Unit,
     onPresetSelect: (String) -> Unit,
@@ -430,6 +431,7 @@ fun AudioEqSheet(
     onNightModeChange: (Boolean) -> Unit,
     onBalanceChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
+    onAudioDelayChange: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -470,7 +472,16 @@ fun AudioEqSheet(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+            DelayAdjusterRow(
+                title = "Audio Delay (Sync Offset)",
+                offsetMs = audioDelayMs,
+                stepMs = 50L,
+                rangeMs = 3_000L,
+                onOffsetChange = onAudioDelayChange
+            )
+
+            Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Volume Boost (Soft-Limiter)", fontWeight = FontWeight.SemiBold)
                 Text(
@@ -706,22 +717,23 @@ fun SubtitleSheet(
             }
 
             Spacer(Modifier.height(12.dp))
-            Text("Primary Timing Offset: ${primaryOffsetMs} ms", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { onPrimaryOffsetChange(primaryOffsetMs - 500) }) { Text("-500") }
-                TextButton(onClick = { onPrimaryOffsetChange(primaryOffsetMs - 100) }) { Text("-100") }
-                TextButton(onClick = { onPrimaryOffsetChange(0) }) { Text("Reset") }
-                TextButton(onClick = { onPrimaryOffsetChange(primaryOffsetMs + 100) }) { Text("+100") }
-                TextButton(onClick = { onPrimaryOffsetChange(primaryOffsetMs + 500) }) { Text("+500") }
-            }
+            DelayAdjusterRow(
+                title = "Primary Subtitle Delay",
+                offsetMs = primaryOffsetMs,
+                stepMs = 50L,
+                rangeMs = 30_000L,
+                onOffsetChange = onPrimaryOffsetChange
+            )
 
             if (secondaryExternalName != null) {
-                Text("Secondary Timing Offset: ${secondaryOffsetMs} ms", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { onSecondaryOffsetChange(secondaryOffsetMs - 500) }) { Text("-500ms") }
-                    TextButton(onClick = { onSecondaryOffsetChange(0) }) { Text("Reset") }
-                    TextButton(onClick = { onSecondaryOffsetChange(secondaryOffsetMs + 500) }) { Text("+500ms") }
-                }
+                Spacer(Modifier.height(8.dp))
+                DelayAdjusterRow(
+                    title = "Secondary Subtitle Delay",
+                    offsetMs = secondaryOffsetMs,
+                    stepMs = 50L,
+                    rangeMs = 30_000L,
+                    onOffsetChange = onSecondaryOffsetChange
+                )
             }
 
             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Color.White.copy(0.1f))

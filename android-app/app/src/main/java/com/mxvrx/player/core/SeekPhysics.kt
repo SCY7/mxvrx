@@ -158,4 +158,75 @@ object SeekPhysics {
         val b = Color.blue(argb) / 255f
         return 0.2126f * r + 0.7152f * g + 0.0722f * b
     }
+
+    /**
+     * Exponential moving average (EMA) smoother for Ambient Mode luminance so rapid scene
+     * cuts or bright highlights never cause distracting flickering/strobing.
+     */
+    class AmbientLuminanceSmoother(private val alpha: Float = 0.22f) {
+        private var smoothed: Float = -1f
+
+        fun update(rawLuminance: Float): Float {
+            val clamped = rawLuminance.coerceIn(0f, 1f)
+            smoothed = if (smoothed < 0f) clamped else smoothed + alpha * (clamped - smoothed)
+            return smoothed
+        }
+
+        fun reset() {
+            smoothed = -1f
+        }
+    }
+
+    /**
+     * Hysteresis/debouncer for baked-in black-bar crop bounds: requires [confirmFrames]
+     * consecutive readings differing beyond [deadband] before switching the active crop,
+     * eliminating jumping bars during dark scenes.
+     */
+    class CropHysteresis(
+        private val deadband: Float = 0.03f,
+        private val confirmFrames: Int = 5
+    ) {
+        private var stable = ActivePictureFractions()
+        private var pending = ActivePictureFractions()
+        private var pendingCount = 0
+
+        fun update(candidate: ActivePictureFractions): ActivePictureFractions {
+            val differsFromStable =
+                abs(candidate.left - stable.left) > deadband ||
+                    abs(candidate.top - stable.top) > deadband ||
+                    abs(candidate.right - stable.right) > deadband ||
+                    abs(candidate.bottom - stable.bottom) > deadband
+
+            if (!differsFromStable) {
+                pendingCount = 0
+                pending = stable
+                return stable
+            }
+
+            val matchesPending =
+                abs(candidate.left - pending.left) <= deadband &&
+                    abs(candidate.top - pending.top) <= deadband &&
+                    abs(candidate.right - pending.right) <= deadband &&
+                    abs(candidate.bottom - pending.bottom) <= deadband
+
+            if (matchesPending) {
+                pendingCount++
+            } else {
+                pending = candidate
+                pendingCount = 1
+            }
+
+            if (pendingCount >= confirmFrames) {
+                stable = candidate
+                pendingCount = 0
+            }
+            return stable
+        }
+
+        fun reset() {
+            stable = ActivePictureFractions()
+            pending = ActivePictureFractions()
+            pendingCount = 0
+        }
+    }
 }
