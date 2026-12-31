@@ -403,12 +403,16 @@ fun PlayerScreen(
                 }
             },
             currentPlaybackState = {
-                val p = runCatching { engine.exoPlayer }.getOrNull()
-                Triple(
-                    p?.currentPosition?.coerceAtLeast(0L) ?: positionMs,
-                    p?.isPlaying ?: isPlaying,
-                    speed
-                )
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    val p = runCatching { engine.exoPlayer }.getOrNull()
+                    Triple(
+                        p?.currentPosition?.coerceAtLeast(0L) ?: positionMs,
+                        p?.isPlaying ?: isPlaying,
+                        speed
+                    )
+                } else {
+                    Triple(positionMs.coerceAtLeast(0L), isPlaying, speed)
+                }
             }
         )
     }

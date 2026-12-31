@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.eclipse.paho.client.mqttv3.IMqttActionListener
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.IMqttToken
@@ -162,8 +163,10 @@ class WatchPartyManager(
     private val mySenderId = UUID.randomUUID().toString().take(12)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
     private var client: MqttAsyncClient? = null
     private var heartbeatJob: Job? = null
+    @Volatile
     private var lastRemoteApplyEpochMs = 0L
 
     private val memberMap = linkedMapOf<String, WatchPartyMember>()
@@ -268,7 +271,7 @@ class WatchPartyManager(
 
                 mqtt.connect(opts, null, object : IMqttActionListener {
                     override fun onSuccess(asyncActionToken: IMqttToken?) {
-                        if (isHost) startHostHeartbeat(room)
+                        if (client === mqtt && isHost) startHostHeartbeat(room)
                     }
 
                     override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
@@ -309,7 +312,10 @@ class WatchPartyManager(
         heartbeatJob = scope.launch {
             while (isActive && _state.value.active && _state.value.isHost) {
                 delay(4_000L)
-                val (pos, playing, speed) = currentPlaybackState()
+                if (!isActive || !_state.value.active || !_state.value.isHost) break
+                val (pos, playing, speed) = withContext(Dispatchers.Main.immediate) {
+                    currentPlaybackState()
+                }
                 if (playing) {
                     publishSync(WatchPartyAction.HEARTBEAT, pos, true, speed, force = true)
                 }
@@ -327,8 +333,12 @@ class WatchPartyManager(
     fun requestResync() {
         val st = _state.value
         if (!st.active) return
-        val (pos, playing, speed) = currentPlaybackState()
-        publishSync(WatchPartyAction.SEEK, pos, playing, speed, force = true)
+        scope.launch {
+            val (pos, playing, speed) = withContext(Dispatchers.Main.immediate) {
+                currentPlaybackState()
+            }
+            publishSync(WatchPartyAction.SEEK, pos, playing, speed, force = true)
+        }
     }
 
     private fun publishSync(
@@ -352,9 +362,13 @@ class WatchPartyManager(
             playbackSpeed = speed.coerceIn(0.25f, 4.0f),
             sentAtEpochMs = System.currentTimeMillis()
         )
-        runCatching {
-            val bytes = WatchPartySyncMath.encodePayload(payload).toByteArray(Charsets.UTF_8)
-            mqtt.publish(syncTopic(st.roomCode), MqttMessage(bytes).apply { qos = 1 })
+        scope.launch {
+            runCatching {
+                val bytes = WatchPartySyncMath.encodePayload(payload).toByteArray(Charsets.UTF_8)
+                if (client === mqtt && mqtt.isConnected) {
+                    mqtt.publish(syncTopic(st.roomCode), MqttMessage(bytes).apply { qos = 1 })
+                }
+            }
         }
     }
 
@@ -362,22 +376,25 @@ class WatchPartyManager(
         val payload = WatchPartySyncMath.decodePayload(raw) ?: return
         if (payload.senderId == mySenderId) return // Ignore self-echo!
 
-        val (curPos, _, curSpeed) = currentPlaybackState()
-        val targetPos = WatchPartySyncMath.computeTargetPositionMs(
-            positionMs = payload.positionMs,
-            isPlaying = payload.isPlaying,
-            playbackSpeed = payload.playbackSpeed,
-            sentAtEpochMs = payload.sentAtEpochMs,
-            nowEpochMs = System.currentTimeMillis()
-        )
-        val correction = WatchPartySyncMath.decideDriftCorrection(
-            currentPosMs = curPos,
-            targetPosMs = targetPos,
-            baseSpeed = if (payload.playbackSpeed > 0f) payload.playbackSpeed else curSpeed,
-            explicitSeek = payload.action == WatchPartyAction.SEEK
-        )
-        lastRemoteApplyEpochMs = System.currentTimeMillis()
-        onRemoteSync(payload, targetPos, correction)
+        scope.launch(Dispatchers.Main.immediate) {
+            if (!_state.value.active) return@launch
+            val (curPos, _, curSpeed) = currentPlaybackState()
+            val targetPos = WatchPartySyncMath.computeTargetPositionMs(
+                positionMs = payload.positionMs,
+                isPlaying = payload.isPlaying,
+                playbackSpeed = payload.playbackSpeed,
+                sentAtEpochMs = payload.sentAtEpochMs,
+                nowEpochMs = System.currentTimeMillis()
+            )
+            val correction = WatchPartySyncMath.decideDriftCorrection(
+                currentPosMs = curPos,
+                targetPosMs = targetPos,
+                baseSpeed = if (payload.playbackSpeed > 0f) payload.playbackSpeed else curSpeed,
+                explicitSeek = payload.action == WatchPartyAction.SEEK
+            )
+            lastRemoteApplyEpochMs = System.currentTimeMillis()
+            onRemoteSync(payload, targetPos, correction)
+        }
     }
 
     private fun handleIncomingPresence(raw: String) {
